@@ -10,6 +10,8 @@
     c
 }).
 
+-record(wrapper, {props = []}).
+
 -record(trans, {
     tr = []
 }).
@@ -33,6 +35,9 @@ all() ->
     [
         undefined_value,
         decode_options,
+        record_policy,
+        application_policy,
+        filtered_properties,
         records,
         records_nested,
         record_defaults,
@@ -70,6 +75,61 @@ decode_options(_Config) ->
     undefined = jsxrecord:decode(undefined, Plain),
     undefined = jsxrecord:decode(<<>>, Plain),
     ok.
+
+record_policy(_Config) ->
+    ok = jsxrecord:load_records(?MODULE),
+    Trans = #trans{tr=[{en, <<"Hello">>}]},
+    Json = encode([#test{a=Trans}, {1, 2}]),
+    [#{<<"_type">> := <<"test">>, <<"a">> := Trans},
+     #{<<"_type">> := <<"_tuple">>, <<"_list">> := [1, 2]}] =
+        jsxrecord:decode(Json, #{records => [trans]}),
+    [#test{a=#{<<"_type">> := <<"trans">>}}, {1, 2}] =
+        jsxrecord:decode(Json, #{records => [<<"test">>, '_tuple']}),
+    [#test{a=#{<<"_type">> := <<"trans">>}}, #{<<"_type">> := <<"_tuple">>}] =
+        jsxrecord:decode(Json, #{records => {exclude, [trans, <<"_tuple">>]}}),
+    Plain = jsxrecord:decode(Json, #{records => false}),
+    Plain = jsxrecord:decode(Json, #{records => []}),
+    [#test{a=Trans}, {1, 2}] = decode(Json),
+    Unknown = #{<<"_type">> => <<"unregistered">>},
+    Unknown = jsxrecord:decode(encode(Unknown), #{records => [unregistered]}),
+    %% A custom null value must never select an atom key in the registry.
+    #{<<"_type">> := test} = jsxrecord:decode(encode(#{<<"_type">> => null}),
+        #{records => {exclude, [test]}, null => test}),
+    ok.
+
+filtered_properties(_Config) ->
+    ok = jsxrecord:load_records(?MODULE),
+    Policy = #{records => [wrapper]},
+    Json = encode(#wrapper{props=#{<<"trans">> => 1}}),
+    #wrapper{props=[{<<"trans">>, 1}]} = jsxrecord:decode(Json, Policy),
+    #wrapper{props=[{trans, 1}]} = decode(Json),
+    Nested = encode(#wrapper{props=#trans{}}),
+    #wrapper{props=#{<<"_type">> := <<"trans">>}} = jsxrecord:decode(Nested, Policy),
+    ok.
+
+application_policy(_Config) ->
+    ok = jsxrecord:load_records(?MODULE),
+    Previous = application:get_env(jsxrecord, decode_records),
+    Records = [#test{}, #trans{}],
+    Json = encode(Records),
+    try
+        ok = application:set_env(jsxrecord, decode_records, {exclude, [test]}),
+        [#{<<"_type">> := <<"test">>}, #trans{}] = decode(Json),
+        Plain = jsxrecord:decode(Json, #{records => false}),
+        Plain = jsxrecord:decode(Json, #{records => [test]}),
+        ok = application:set_env(jsxrecord, decode_records, [test]),
+        [#test{}, #{<<"_type">> := <<"trans">>}] = jsxrecord:decode(Json, #{records => true}),
+        Plain = jsxrecord:decode(Json, #{records => {exclude, [test]}}),
+        ok = application:set_env(jsxrecord, decode_records, false),
+        Plain = decode(Json),
+        Json = encode(Records)
+    after
+        case Previous of
+            undefined -> application:unset_env(jsxrecord, decode_records);
+            {ok, Policy} -> application:set_env(jsxrecord, decode_records, Policy)
+        end
+    end.
+
 
 records(_Config) ->
     ok = jsxrecord:load_records(?MODULE),
