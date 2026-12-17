@@ -5,6 +5,8 @@
 Originally, this was a wrapper around `jsx` to handle encoding and decoding of Erlang records, but [euneus](https://github.com/williamthome/euneus) gives to
 jsxrecord a better performance.
 
+Requires Erlang/OTP 27 or later for the native `json` module.
+
 ## JSON null handling
 
 To ease the interop between Erlang and JSON the 'null' handling is changed:
