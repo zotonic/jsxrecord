@@ -30,6 +30,10 @@
     record_defs/0
 ]).
 
+-type record_name() :: atom() | binary().
+-type record_policy() :: boolean() | [record_name()] | {exclude, [record_name()]}.
+-export_type([record_policy/0]).
+
 -define(RECORD_TYPE, <<"_type">>).
 -define(IS_PROPLIST_KEY(X), is_binary(X) orelse is_atom(X) orelse is_integer(X)).
 
@@ -50,11 +54,13 @@ decode(Bin) when is_binary(Bin) ->
     decode(Bin, #{}).
 
 %% @doc Decode JSON with optional control over automatic conversions.
+%% A list of names allows only those records. {exclude, Names} removes
+%% names from the application policy. Both policies also cover '_tuple'.
 %% Defaults preserve decode/1 behavior. Use codecs => [], records => false,
 %% null => null to retain JSON strings, objects and null values unchanged.
 -spec decode(binary() | undefined, #{
     codecs => [timestamp | datetime],
-    records => boolean(),
+    records => record_policy(),
     null => term()
 }) -> term().
 decode(undefined, Options) when is_map(Options) ->
@@ -128,10 +134,30 @@ decode_json(B, Options) ->
         null => maps:get(null, Options, undefined)
     },
     RecordOptions = case maps:get(records, Options, true) of
-        true -> DecodeOptions#{object_finish => fun reconstitute_records/2};
-        false -> DecodeOptions
+        false -> DecodeOptions;
+        Policy ->
+            Defs = decode_defs(Policy),
+            Finish = fun(Acc, OldAcc) -> reconstitute_records(Acc, OldAcc, Defs) end,
+            DecodeOptions#{object_finish => Finish}
     end,
     euneus:decode(B, RecordOptions).
+
+%% Snapshot the registry once per document. Filtering only affects binary
+%% wire names. The encoder continues to use all registered atom names.
+decode_defs(Policy) ->
+    Defs = (record_defs_int())#{<<"_tuple">> => tuple},
+    Global = application:get_env(jsxrecord, decode_records, true),
+    {Defs, filter_defs(Policy, filter_defs(Global, Defs))}.
+
+filter_defs(true, Defs) -> Defs;
+filter_defs(false, _) -> #{};
+filter_defs({exclude, Names}, Defs) ->
+    maps:without(lists:map(fun record_name/1, Names), Defs);
+filter_defs(Names, Defs) when is_list(Names) ->
+    maps:with(lists:map(fun record_name/1, Names), Defs).
+
+record_name(Name) when is_atom(Name) -> atom_to_binary(Name, utf8);
+record_name(Name) when is_binary(Name) -> Name.
 
 key_to_binary(Bin) when is_binary(Bin) ->
     Bin;
@@ -193,48 +219,53 @@ encode_unknown(Term, _State) ->
     }),
     <<"null">>.
 
-reconstitute_records(Acc, OldAcc) ->
-    MaybeRecord = case maps:from_list(Acc) of
-        #{ ?RECORD_TYPE := <<"_tuple">>, <<"_list">> := Elts } ->
-            list_to_tuple(Elts);
-        #{ ?RECORD_TYPE := Type } = Map ->
-            case maps:find(Type, record_defs_int()) of
-                {ok, Def} ->
-                    Rec = lists:foldl(
-                        fun({F, Default}, RecAcc) ->
-                            V1 = case maps:get(F, Map, Default) of
-                                V when is_map(V), is_list(Default) ->
-                                    make_proplist(V);
-                                V ->
-                                    V
-                            end,
-                            [ V1 | RecAcc ]
-                        end,
-                        [ binary_to_atom(Type, utf8) ],
-                        Def),
-                    list_to_tuple( lists:reverse(Rec) );
+reconstitute_records(Acc, OldAcc, {_, Allowed} = Defs) ->
+    Map = maps:from_list(Acc),
+    Value = case maps:get(?RECORD_TYPE, Map, undefined) of
+        Type when is_binary(Type) ->
+            case maps:find(Type, Allowed) of
+                {ok, tuple} ->
+                    case Map of
+                        #{<<"_list">> := Elts} -> list_to_tuple(Elts);
+                        _ -> Map
+                    end;
+                {ok, Fields} ->
+                    Tag = binary_to_existing_atom(Type, utf8),
+                    Values = [field_value(Map, F, Default, Defs) || {F, Default} <- Fields],
+                    list_to_tuple([Tag | Values]);
                 error ->
                     Map
             end;
-        Map ->
+        _ ->
             Map
     end,
-    {MaybeRecord, OldAcc}.
+    {Value, OldAcc}.
 
-make_proplist(Map) ->
-    L = maps:to_list(Map),
-    lists:map(
-        fun
-            ({K,V}) when is_binary(K) ->
-                try
-                    {binary_to_existing_atom(K, utf8), V}
-                catch
-                    _:_ -> {K, V}
-                end;
-            (KV) ->
-                KV
-        end,
-        L).
+field_value(Map, Field, Default, {All, Allowed} = Defs) ->
+    case maps:get(Field, Map, Default) of
+        #{?RECORD_TYPE := Type} = V when is_list(Default), is_binary(Type) ->
+            case maps:is_key(Type, All) andalso not maps:is_key(Type, Allowed) of
+                true -> V;
+                false -> make_proplist(V, Defs)
+            end;
+        V when is_map(V), is_list(Default) -> make_proplist(V, Defs);
+        V -> V
+    end.
+
+make_proplist(Map, Defs) ->
+    [{property_key(K, Defs), V} || {K, V} <- maps:to_list(Map)].
+
+%% A property pair with an atom key can itself be a one-field record.
+%% Keep the binary key when that record was excluded from decoding.
+property_key(K, {All, Allowed}) when is_binary(K) ->
+    case maps:find(K, All) of
+        {ok, [_]} when not is_map_key(K, Allowed) -> K;
+        _ ->
+            try binary_to_existing_atom(K, utf8)
+            catch error:badarg -> K
+            end
+    end;
+property_key(K, _) -> K.
 
 expand_record_1([ {F, _} | Fs ], N, R, Acc) ->
     Acc1 = Acc#{ F => element(N, R) },

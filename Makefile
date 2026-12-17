@@ -1,8 +1,10 @@
+REBAR := $(shell command -v rebar3 2>/dev/null)
+ifeq ($(REBAR),)
 REBAR := ./rebar3
-REBAR_URL := https://s3.amazonaws.com/rebar3/rebar3
-ERL       ?= erl
+endif
+REBAR_URL ?= https://s3.amazonaws.com/rebar3/rebar3
 
-.PHONY: compile test
+.PHONY: all compile shell test dialyzer xref clean edoc
 
 all: compile
 
@@ -28,7 +30,6 @@ edoc: $(REBAR)
 	$(REBAR) edoc
 
 ./rebar3:
-	$(ERL) -noshell -s inets -s ssl \
-	  -eval '{ok, saved_to_file} = httpc:request(get, {"$(REBAR_URL)", []}, [], [{stream, "./rebar3"}])' \
-	  -s init stop
-	chmod +x ./rebar3
+	@set -e; tmp="$@.$$$$"; trap 'rm -f "$$tmp"' EXIT; \
+	  curl -fsSL "$(REBAR_URL)" -o "$$tmp"; \
+	  chmod +x "$$tmp"; mv "$$tmp" "$@"

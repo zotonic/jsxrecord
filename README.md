@@ -48,15 +48,15 @@ This can now be encoded with:
 
 The resulting JSON is:
 
-    {"_record":"test","a":1,"b":2,"c":null}
+    {"_type":"test","a":1,"b":2,"c":null}
 
 Decoding returns the `#test{}`:
 
-    #test{} = jsxrecord:decode(<<"{\"_record\":\"test\",\"a\":1,\"b\":2,\"c\":null}">>).
+    #test{} = jsxrecord:decode(<<"{\"_type\":\"test\",\"a\":1,\"b\":2,\"c\":null}">>).
 
 Defaults are automatically added for fields missing in the JSON:
 
-    #test{ a = 1, b = 2, c = undefined } = jsxrecord:decode(<<"{\"_record\":\"test\"}">>).
+    #test{ a = 1, b = 2, c = undefined } = jsxrecord:decode(<<"{\"_type\":\"test\"}">>).
 
 ### Encoding and decoding datetime and timestamp tuples
 
@@ -76,6 +76,38 @@ A little bit of precision is lost when converting it back to a timestamp tuple:
 
     {1591,970411,571000} = jsxrecord:decode(<<"\"2020-06-12T14:00:11.571Z\"">>)
 
+
+### Restricting record decoding
+
+The encoder uses every registered record. To accept only selected types from
+JSON, pass their names as atoms or binaries in the `records` option.
+
+```erlang
+jsxrecord:decode(Json, #{records => [trans, <<"rsc_tree">>]}).
+jsxrecord:decode(Json, #{records => {exclude, [upload, context, '_tuple']}}).
+```
+
+A list allows only the named types. An empty list disables all record and
+tuple conversions. An exclusion list permits other registered types, including
+future registrations. Prefer an allowlist for untrusted input.
+
+Unknown and disallowed types stay maps with their `_type` field intact.
+Each nested object is checked independently, including objects inside arrays.
+When converting a map to a property list, a key matching a disallowed
+single-field record stays binary to prevent the pair from becoming that record.
+
+The special name `'_tuple'` controls generic tuple conversion. Dates and
+timestamps are controlled separately by `codecs`. Validate field values and
+record placement in the calling application.
+
+To restrict both `decode/1` and `decode/2` throughout the application, configure
+`decode_records` with the same options. The default is `true`. A call can
+further restrict the application policy. Only types permitted by both are
+converted.
+
+```erlang
+application:set_env(jsxrecord, decode_records, [trans, rsc_tree]).
+```
 
 ### Preserving ordinary JSON values
 
